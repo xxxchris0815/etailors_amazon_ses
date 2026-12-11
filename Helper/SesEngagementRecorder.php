@@ -67,10 +67,11 @@ final class SesEngagementRecorder implements SesEngagementProcessor
         $detail       = SesEngagementClassifier::detail($event, $eventType);
         $when         = SesEngagementClassifier::occurredAt($detail);
         $key          = SesEngagementClassifier::dedupKey($snsMessageId, $eventType, $event);
+        $eventKey     = SesEngagementClassifier::eventKey($eventType, $event);
         $sesMessageId = SesEngagementClassifier::sesMessageId($event);
         $pendingOpen  = null;
 
-        $stored = $this->store($key, $eventType, $sesMessageId, function () use ($event, $eventType, $detail, $when, &$pendingOpen): array {
+        $stored = $this->store($key, $eventType, $sesMessageId, $eventKey, $event, function () use ($event, $eventType, $detail, $when, &$pendingOpen): array {
             if (!$when instanceof \DateTimeImmutable) {
                 return $this->skipped(null, null, 'incomplete');
             }
@@ -151,16 +152,30 @@ final class SesEngagementRecorder implements SesEngagementProcessor
     }
 
     /**
+     * @param array<string, mixed> $event
      * @param callable(): array{email_id: ?int, stat_id: ?int, recorded: bool, skip_reason: ?string} $work
      */
-    private function store(string $key, string $eventType, ?string $sesMessageId, callable $work): bool
+    private function store(string $key, string $eventType, ?string $sesMessageId, ?string $eventKey, array $event, callable $work): bool
     {
+        if (null !== $eventKey && $this->claimExists('event_key', $eventKey)) {
+            if ($this->claimExists('sns_message_id', $key)) {
+                $this->logger->info('SES engagement event was already handled.', [
+                    'event_type' => $eventType,
+                ]);
+
+                return false;
+            }
+
+            return $this->storeSkippedDuplicate($key, $eventType, $sesMessageId, $event);
+        }
+
         $connection = $this->entityManager->getConnection();
         $connection->beginTransaction();
 
         try {
             $connection->insert($this->tableName(), [
                 'sns_message_id'      => $key,
+                'event_key'           => $eventKey,
                 'event_type'          => substr($eventType, 0, 16),
                 'ses_mail_message_id' => $sesMessageId,
                 'recorded'            => 0,
@@ -181,6 +196,18 @@ final class SesEngagementRecorder implements SesEngagementProcessor
             return true;
         } catch (UniqueConstraintViolationException) {
             $this->rollBack($connection);
+            if ($this->claimExists('sns_message_id', $key)) {
+                $this->logger->info('SES engagement event was already handled.', [
+                    'event_type' => $eventType,
+                ]);
+
+                return false;
+            }
+
+            if (null !== $eventKey && $this->claimExists('event_key', $eventKey)) {
+                return $this->storeSkippedDuplicate($key, $eventType, $sesMessageId, $event);
+            }
+
             $this->logger->info('SES engagement event was already handled.', [
                 'event_type' => $eventType,
             ]);
@@ -191,6 +218,68 @@ final class SesEngagementRecorder implements SesEngagementProcessor
 
             throw $exception;
         }
+    }
+
+    /**
+     * The canonical row already holds this SES event. Keep the second SNS
+     * delivery, but do not apply it to Mautic statistics.
+     *
+     * event_key stays null so the unique index still belongs to the row that
+     * was allowed to update open and click counts.
+     *
+     * @param array<string, mixed> $event
+     */
+    private function storeSkippedDuplicate(string $key, string $eventType, ?string $sesMessageId, array $event): bool
+    {
+        $emailId    = MauticEmailId::fromSesNotification($event);
+        $connection = $this->entityManager->getConnection();
+        $connection->beginTransaction();
+
+        try {
+            $connection->insert($this->tableName(), [
+                'sns_message_id'      => $key,
+                'event_key'           => null,
+                'event_type'          => substr($eventType, 0, 16),
+                'ses_mail_message_id' => $sesMessageId,
+                'email_id'            => $emailId,
+                'recorded'            => 0,
+                'skip_reason'         => 'duplicate',
+                'date_added'          => gmdate('Y-m-d H:i:s'),
+            ]);
+            $connection->commit();
+            $this->logger->info('SES engagement event skipped.', [
+                'reason'   => 'duplicate',
+                'email_id' => $emailId,
+                'stat_id'  => null,
+            ]);
+
+            return true;
+        } catch (UniqueConstraintViolationException) {
+            $this->rollBack($connection);
+            $this->logger->info('SES engagement event was already handled.', [
+                'event_type' => $eventType,
+            ]);
+
+            return false;
+        } catch (\Throwable $exception) {
+            $this->rollBack($connection);
+
+            throw $exception;
+        }
+    }
+
+    private function claimExists(string $column, string $value): bool
+    {
+        if (!in_array($column, ['sns_message_id', 'event_key'], true)) {
+            throw new \InvalidArgumentException('Unexpected engagement claim column.');
+        }
+
+        $found = $this->entityManager->getConnection()->fetchOne(
+            sprintf('SELECT 1 FROM %s WHERE %s = ? LIMIT 1', $this->tableName(), $column),
+            [$value]
+        );
+
+        return false !== $found && null !== $found;
     }
 
     /**

@@ -6,6 +6,12 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [1.0.48] - 2026-12-11
+### Fixed
+- Accept `amazon_ses_sns_topic_arns` as a PHP array, a JSON array string, or a comma- or newline-separated list. Mautic returns a `local.php` array as JSON, and splitting that on commas left `[`, `]` and quotes on each ARN, so every SNS callback was rejected with "SNS TopicArn is not allowed".
+- Fetch SNS signing certificates with a 20 second timeout.
+- Count a SES open or click once when two SNS topics deliver it with different MessageIds. The second delivery is stored with `skip_reason=duplicate` and does not increase `open_count` or `page_hits`. The event identity is the SES mail message ID, event type, event timestamp, and, for a click, the link.
+
 ## [1.0.47] - 2026-12-11
 ### Added
 - Store Amazon SES `Open` and `Click` events in Mautic email statistics when `amazon_ses_engagement_enabled` is on. Likely bot events, unsubscribe links, view-in-browser links and duplicate SNS deliveries are not counted as engagement.

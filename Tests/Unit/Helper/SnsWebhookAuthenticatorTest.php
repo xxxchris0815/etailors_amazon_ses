@@ -46,10 +46,12 @@ final class SnsWebhookAuthenticatorTest extends TestCase
         $publicKey = openssl_pkey_get_details($key)['key'];
         $validator = new MessageValidator(static fn (string $url): string => $publicKey);
         $payload   = $this->signedPayload($key, $validator);
-        $subject   = new SnsWebhookAuthenticator($this->createHttpClientReturningCertificate($publicKey));
+        $client    = $this->createHttpClientReturningCertificate($publicKey);
+        $subject   = new SnsWebhookAuthenticator($client);
 
         self::assertTrue($subject->authenticate($payload, [self::TOPIC]));
         self::assertNull($subject->getLastFailureReason());
+        self::assertSame(20, $client->lastOptions['timeout'] ?? null);
 
         $tampered            = $payload;
         $tampered['Message'] = '{"notificationType":"Complaint"}';
@@ -108,12 +110,17 @@ final class SnsWebhookAuthenticatorTest extends TestCase
     private function createHttpClientReturningCertificate(string $certificate): HttpClientInterface
     {
         return new class($certificate) implements HttpClientInterface {
+            /** @var array<string, mixed> */
+            public array $lastOptions = [];
+
             public function __construct(private string $certificate)
             {
             }
 
             public function request(string $method, string $url, array $options = []): ResponseInterface
             {
+                $this->lastOptions = $options;
+
                 if ('GET' !== $method || SnsWebhookAuthenticatorTest::SIGNING_CERT_URL !== $url) {
                     throw new \RuntimeException('Unexpected HTTP request.');
                 }

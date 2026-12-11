@@ -12,6 +12,7 @@ final class SnsWebhookAuthenticator
 {
     private const SIGNATURE_VERSION_1 = '1';
     private const SIGNATURE_VERSION_2 = '2';
+    private const CERTIFICATE_FETCH_TIMEOUT_SECONDS = 20;
 
     /** @var list<string> */
     private const SIGNABLE_KEYS = [
@@ -157,7 +158,7 @@ final class SnsWebhookAuthenticator
             return $certificate;
         }
 
-        $response = $this->client->request('GET', $certificateUrl, ['timeout' => 5]);
+        $response = $this->client->request('GET', $certificateUrl, ['timeout' => self::CERTIFICATE_FETCH_TIMEOUT_SECONDS]);
         $statusCode = $response->getStatusCode();
 
         if (200 !== $statusCode) {

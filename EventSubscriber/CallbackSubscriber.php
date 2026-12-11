@@ -174,15 +174,45 @@ class CallbackSubscriber implements EventSubscriberInterface
     }
 
     /**
+     * Accept a PHP array, a JSON array string (Mautic's CoreParametersHelper
+     * returns local.php arrays that way), or a comma/newline-separated string.
+     *
      * @return list<string>
      */
     private function topicArnList(mixed $configured): array
     {
         if (is_string($configured)) {
-            $configured = preg_split('/[\r\n,]+/', $configured, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            $configured = $this->expandTopicArnString($configured);
         }
 
-        return is_array($configured) ? $configured : [];
+        return $this->normalizeTopicArns(is_array($configured) ? $configured : []);
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    private function expandTopicArnString(string $configured): array
+    {
+        $trimmed = trim($configured);
+        if ('' === $trimmed) {
+            return [];
+        }
+
+        if (str_starts_with($trimmed, '[')) {
+            try {
+                $decoded = json_decode($trimmed, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                $decoded = null;
+            }
+
+            if (is_array($decoded)) {
+                return $decoded;
+            }
+        }
+
+        $parts = preg_split('/[\r\n,]+/', $trimmed, -1, PREG_SPLIT_NO_EMPTY);
+
+        return is_array($parts) ? $parts : [];
     }
 
     /**
@@ -194,7 +224,21 @@ class CallbackSubscriber implements EventSubscriberInterface
     {
         $topics = [];
         foreach ($configured as $topicArn) {
-            $topicArn = trim((string) $topicArn);
+            if (is_array($topicArn)) {
+                foreach ($this->normalizeTopicArns($topicArn) as $nested) {
+                    if (!in_array($nested, $topics, true)) {
+                        $topics[] = $nested;
+                    }
+                }
+
+                continue;
+            }
+
+            if (!is_scalar($topicArn) && !$topicArn instanceof \Stringable) {
+                continue;
+            }
+
+            $topicArn = trim((string) $topicArn, " \t\n\r\0\x0B\"'[]");
             if ('' !== $topicArn && !in_array($topicArn, $topics, true)) {
                 $topics[] = $topicArn;
             }

@@ -9,7 +9,12 @@ use Doctrine\ORM\Mapping\ClassMetadata as OrmClassMetadata;
 use Mautic\CoreBundle\Doctrine\Mapping\ClassMetadataBuilder;
 
 /**
- * One handled SES open or click notification, keyed by the SNS MessageId.
+ * One handled SES open or click notification.
+ *
+ * sns_message_id deduplicates a retried SNS delivery. event_key deduplicates
+ * the SES event when another topic publishes it under a new MessageId.
+ * Duplicate deliveries store a row with a null event_key and skip_reason
+ * duplicate; the unique index allows those nulls.
  */
 class SesEngagementEvent
 {
@@ -18,6 +23,8 @@ class SesEngagementEvent
     private ?int $id = null;
 
     private string $snsMessageId = '';
+
+    private ?string $eventKey = null;
 
     private string $eventType = '';
 
@@ -42,6 +49,12 @@ class SesEngagementEvent
         $builder->createField('snsMessageId', Types::STRING)
             ->columnName('sns_message_id')
             ->length(80)
+            ->build();
+
+        $builder->createField('eventKey', Types::STRING)
+            ->columnName('event_key')
+            ->length(64)
+            ->nullable()
             ->build();
 
         $builder->createField('eventType', Types::STRING)
@@ -80,6 +93,7 @@ class SesEngagementEvent
             ->build();
 
         $builder->addUniqueConstraint(['sns_message_id'], 'uniq_ses_engagement_sns');
+        $builder->addUniqueConstraint(['event_key'], 'uniq_ses_engagement_event');
     }
 
     public function getId(): ?int

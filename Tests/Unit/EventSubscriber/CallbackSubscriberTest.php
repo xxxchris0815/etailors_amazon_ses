@@ -254,10 +254,80 @@ class CallbackSubscriberTest extends TestCase
         $this->assertSame(Response::HTTP_OK, $fromDsn->getResponse()?->getStatusCode());
     }
 
+    public function testAllowsTopicsFromArrayJsonAndDelimitedConfig(): void
+    {
+        $topicA = 'arn:aws:sns:eu-west-1:123456789012:topic-a';
+        $topicB = 'arn:aws:sns:eu-west-1:123456789012:topic-b';
+        $shapes = [
+            'php array'          => [$topicA, ' "'.$topicA.'" ', '', $topicB],
+            'json array'         => '["'.$topicA.'","'.$topicB.'"]',
+            'comma separated'    => $topicA.', '.$topicB,
+            'newline separated'  => $topicA."\n".$topicB,
+        ];
+
+        foreach ($shapes as $label => $configured) {
+            $subscriber = $this->createSubscriber(
+                httpClient: $this->createHttpClientReturningCertificate(self::certificatePem()),
+                coreParametersHelper: $this->createCoreParametersHelper($configured),
+            );
+
+            foreach ([$topicA, $topicB] as $topicArn) {
+                $event = $this->createWebhookEvent($this->createSignedSnsNotificationPayload([
+                    'TopicArn' => $topicArn,
+                ]));
+                $subscriber->processCallbackRequest($event);
+                $this->assertSame(Response::HTTP_OK, $event->getResponse()?->getStatusCode(), $label.' '.$topicArn);
+            }
+        }
+
+        $rejectedSubscriber = $this->createSubscriber(
+            httpClient: $this->createHttpClientReturningCertificate(self::certificatePem()),
+            coreParametersHelper: $this->createCoreParametersHelper('["'.$topicA.'"]'),
+        );
+        $rejected = $this->createWebhookEvent($this->createSignedSnsNotificationPayload([
+            'TopicArn' => $topicB,
+        ]));
+        $rejectedSubscriber->processCallbackRequest($rejected);
+        $this->assertSame(Response::HTTP_FORBIDDEN, $rejected->getResponse()?->getStatusCode());
+    }
+
+    public function testTopicArnListTrimsQuotesDropsEmptiesAndDedupes(): void
+    {
+        $topicA     = 'arn:aws:sns:eu-west-1:123456789012:topic-a';
+        $topicB     = 'arn:aws:sns:eu-west-1:123456789012:topic-b';
+        $subscriber = $this->createSubscriber();
+        $method     = new \ReflectionMethod(CallbackSubscriber::class, 'topicArnList');
+        $expected   = [$topicA, $topicB];
+        $shapes     = [
+            'php array'         => [$topicA, '  "'.$topicA.'"  ', '', '   ', $topicB, '"'.$topicB.'"', null],
+            'nested array'      => [[$topicA], [$topicB, $topicA]],
+            'json array'        => '["'.$topicA.'","'.$topicB.'"]',
+            'pretty json'       => "[\n  \"$topicA\",\n  \"$topicB\"\n]",
+            'json with spaces'  => json_encode(['  '.$topicA.'  ', $topicB, $topicA], JSON_THROW_ON_ERROR),
+            'comma separated'   => ' "'.$topicA.'" , "'.$topicB.'" , "'.$topicA.'" ',
+            'newline separated' => $topicA."\r\n\r\n".$topicB."\n",
+            'mixed separators'  => $topicA.",\n".$topicB,
+            'single quoted'     => "'".$topicA."', '".$topicB."'",
+            'bare brackets'     => '['.$topicA.', '.$topicB.']',
+        ];
+
+        foreach ($shapes as $label => $configured) {
+            $this->assertSame($expected, $method->invoke($subscriber, $configured), $label);
+        }
+
+        $this->assertSame([], $method->invoke($subscriber, null));
+        $this->assertSame([], $method->invoke($subscriber, ''));
+        $this->assertSame([], $method->invoke($subscriber, " \n\t"));
+        $this->assertSame([], $method->invoke($subscriber, '[]'));
+        $this->assertSame([], $method->invoke($subscriber, false));
+        $this->assertSame([], $method->invoke($subscriber, [null, '', '   ', '""', "''"]));
+        $this->assertSame([$topicB, $topicA], $method->invoke($subscriber, [$topicB, ' "'.$topicA.'" ', $topicB]));
+    }
+
     private function createSubscriber(
         ?ContactFinder $contactFinder = null,
         ?HttpClientInterface $httpClient = null,
-        array $topicArns = [self::TRUSTED_TOPIC_ARN],
+        array|string $topicArns = [self::TRUSTED_TOPIC_ARN],
         ?LoggerInterface $logger = null,
         ?SesEngagementProcessor $engagementProcessor = null,
         ?CoreParametersHelper $coreParametersHelper = null,
@@ -327,10 +397,10 @@ class CallbackSubscriberTest extends TestCase
         };
     }
 
-    private function createCoreParametersHelper(array $topicArns): CoreParametersHelper
+    private function createCoreParametersHelper(array|string $topicArns): CoreParametersHelper
     {
         return new class($topicArns) extends CoreParametersHelper {
-            public function __construct(private array $topicArns)
+            public function __construct(private array|string $topicArns)
             {
             }
 
