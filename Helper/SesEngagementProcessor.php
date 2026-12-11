@@ -9,8 +9,10 @@ interface SesEngagementProcessor
     /**
      * Store one SES Open or Click event.
      *
-     * Expected skips are recorded and then ignored. Unexpected failures are thrown
-     * so the callback can ask SNS to retry without leaving a duplicate claim behind.
+     * Expected skips are recorded and then ignored. The same SES open or click
+     * delivered again with a different SNS MessageId is one of those skips.
+     * Unexpected failures are thrown so the callback can ask SNS to retry
+     * without leaving a duplicate claim behind.
      *
      * @param array<string, mixed> $event
      */

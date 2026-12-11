@@ -35,6 +35,43 @@ final class SesEngagementClassifier
     }
 
     /**
+     * Identity of the SES event, independent of which SNS message delivered it.
+     *
+     * Two topics can publish one open or click with different MessageIds. The
+     * key is the mail message ID, the event type, the event timestamp, and,
+     * for a click, the link URL.
+     *
+     * @param array<string, mixed> $event
+     */
+    public static function eventKey(string $eventType, array $event): ?string
+    {
+        $mail      = is_array($event['mail'] ?? null) ? $event['mail'] : [];
+        $messageId = $mail['messageId'] ?? null;
+        if (!is_string($messageId) || '' === trim($messageId)) {
+            return null;
+        }
+
+        $detail    = self::detail($event, $eventType);
+        $timestamp = $detail['timestamp'] ?? null;
+        if (!is_string($timestamp) || '' === trim($timestamp)) {
+            return null;
+        }
+
+        $link = '';
+        if ('Click' === $eventType) {
+            $rawLink = $detail['link'] ?? null;
+            $link    = is_string($rawLink) ? trim($rawLink) : '';
+        }
+
+        return hash('sha256', implode("\0", [
+            $eventType,
+            trim($messageId),
+            trim($timestamp),
+            $link,
+        ]));
+    }
+
+    /**
      * @param array<string, mixed> $event
      *
      * @return array<string, mixed>

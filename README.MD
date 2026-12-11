@@ -185,7 +185,7 @@ Amazon SES can publish `Open` and `Click` events to the same `/mailer/callback` 
 2. Add the open/click topic ARN to **Allowed Amazon SNS topic ARNs**. Existing DSN topics stay allowed.
 3. Subscribe that SNS topic to `https://<your-mautic-instance-url>/mailer/callback` with standard JSON delivery, not raw message delivery.
 4. Set **Store SES opens and clicks** to Yes. Put the same value in every Mautic `local.php`, including the container that sends mail. The configuration screen writes only the file of the container that served the request.
-5. Clear the cache and reload plugins so version `1.0.47` creates `amazon_ses_engagement_events`:
+5. Clear the cache and reload plugins. Version `1.0.47` creates `amazon_ses_engagement_events`. Version `1.0.48` adds `event_key` so one SES open or click is counted once:
 
    ```bash
    rm -rf var/cache/*
@@ -194,7 +194,7 @@ Amazon SES can publish `Open` and `Click` events to the same `/mailer/callback` 
 
 While the switch is on, the transport removes Mautic's `/email/<hash>.gif` tracking pixel from mail it hands to SES. Opens then come from SES. Mail already sent with the pixel can still count one pixel open and one SES open in `open_count`; the unique read flag stays single.
 
-Only events with `isBotEvent` of `Unlikely` are stored. `Likely` and missing values are acknowledged and skipped. Clicks on `/email/unsubscribe`, `mailto:` links, `/email/view` and the tracking pixel are not added to the click table: Mautic records those when the recipient actually opens the unsubscribe or browser view. A repeated SNS `MessageId` is stored once. Incomplete events and events that cannot be matched to one `email_stats` row are logged without the recipient address and are not guessed. A storage failure answers `503` so SNS can retry; the deduplication row is rolled back first.
+Only events with `isBotEvent` of `Unlikely` are stored. `Likely` and missing values are acknowledged and skipped. Clicks on `/email/unsubscribe`, `mailto:` links, `/email/view` and the tracking pixel are not added to the click table: Mautic records those when the recipient actually opens the unsubscribe or browser view. A repeated SNS `MessageId` is stored once. The same SES open or click published again with a different SNS `MessageId` is stored with skip reason `duplicate` and does not increase `open_count` or `page_hits`. Incomplete events and events that cannot be matched to one `email_stats` row are logged without the recipient address and are not guessed. A storage failure answers `503` so SNS can retry; the deduplication row is rolled back first.
 
 To turn the feature off without deploying code, set the switch back to No in every `local.php` and clear the cache. Already stored opens and clicks remain until restored from a database backup.
 
