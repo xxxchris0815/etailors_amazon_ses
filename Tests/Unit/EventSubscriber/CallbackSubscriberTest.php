@@ -11,6 +11,7 @@ use Mautic\EmailBundle\MonitoredEmail\Search\ContactFinder;
 use Mautic\LeadBundle\Model\DoNotContact as DoNotContactModel;
 use Mautic\LeadBundle\Model\LeadModel;
 use MauticPlugin\AmazonSesBundle\EventSubscriber\CallbackSubscriber;
+use MauticPlugin\AmazonSesBundle\Helper\SesEngagementProcessor;
 use MauticPlugin\AmazonSesBundle\Helper\SnsWebhookAuthenticator;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
@@ -49,6 +50,7 @@ class CallbackSubscriberTest extends TestCase
             $this->createContactFinderThatMustNotBeUsed(),
             $this->createDoNotContactModel(),
             $this->createLeadModel(),
+            $this->createEngagementProcessorThatMustNotBeCalled(),
             new SnsWebhookAuthenticator(),
             $this->createTranslator(),
             new NullLogger()
@@ -154,13 +156,113 @@ class CallbackSubscriberTest extends TestCase
         $this->assertSame(Response::HTTP_OK, $event->getResponse()?->getStatusCode());
     }
 
+    public function testDelegatesOpenEventsToTheEngagementProcessor(): void
+    {
+        $processor = $this->createRecordingEngagementProcessor();
+        $subscriber = $this->createSubscriber(
+            httpClient: $this->createHttpClientReturningCertificate(self::certificatePem()),
+            engagementProcessor: $processor,
+        );
+        $event = $this->createWebhookEvent($this->createSignedSnsNotificationPayload([
+            'Message' => json_encode([
+                'eventType' => 'Open',
+                'mail'      => ['messageId' => 'ses-open-1'],
+                'open'      => ['timestamp' => '2026-12-11T00:00:00.000Z', 'isBotEvent' => 'Unlikely'],
+            ], JSON_THROW_ON_ERROR),
+        ]));
+
+        $subscriber->processCallbackRequest($event);
+
+        $this->assertSame(Response::HTTP_OK, $event->getResponse()?->getStatusCode());
+        $this->assertSame([['Open', '11111111-2222-3333-4444-555555555555']], $processor->calls);
+        $this->assertStringNotContainsString('ses-open-1', (string) $event->getResponse()?->getContent());
+    }
+
+    public function testDelegatesClickEventsWithoutChangingTheBouncePath(): void
+    {
+        $processor = $this->createRecordingEngagementProcessor();
+        $subscriber = $this->createSubscriber(
+            httpClient: $this->createHttpClientReturningCertificate(self::certificatePem()),
+            engagementProcessor: $processor,
+        );
+        $event = $this->createWebhookEvent($this->createSignedSnsNotificationPayload([
+            'Message' => json_encode([
+                'eventType' => 'Click',
+                'mail'      => ['messageId' => 'ses-click-1'],
+                'click'     => [
+                    'timestamp'  => '2026-12-11T00:00:00.000Z',
+                    'isBotEvent' => 'Unlikely',
+                    'link'       => 'https://example.test/story',
+                ],
+            ], JSON_THROW_ON_ERROR),
+        ]));
+
+        $subscriber->processCallbackRequest($event);
+
+        $this->assertSame(Response::HTTP_OK, $event->getResponse()?->getStatusCode());
+        $this->assertSame([['Click', '11111111-2222-3333-4444-555555555555']], $processor->calls);
+    }
+
+    public function testEngagementStorageFailureAsksSnsToRetry(): void
+    {
+        $subscriber = $this->createSubscriber(
+            httpClient: $this->createHttpClientReturningCertificate(self::certificatePem()),
+            engagementProcessor: $this->createEngagementProcessorThatFails(),
+        );
+        $event = $this->createWebhookEvent($this->createSignedSnsNotificationPayload([
+            'Message' => json_encode([
+                'eventType' => 'Open',
+                'mail'      => ['messageId' => 'ses-open-failed'],
+                'open'      => ['timestamp' => '2026-12-11T00:00:00.000Z', 'isBotEvent' => 'Unlikely'],
+            ], JSON_THROW_ON_ERROR),
+        ]));
+
+        $subscriber->processCallbackRequest($event);
+
+        $this->assertSame(Response::HTTP_SERVICE_UNAVAILABLE, $event->getResponse()?->getStatusCode());
+    }
+
+    public function testAllowsTopicsFromBothTheDsnAndLocalConfiguration(): void
+    {
+        $dsnTopic = 'arn:aws:sns:eu-west-1:123456789012:from-dsn';
+        $subscriber = $this->createSubscriber(
+            httpClient: $this->createHttpClientReturningCertificate(self::certificatePem()),
+            coreParametersHelper: new class(self::TRUSTED_TOPIC_ARN, $dsnTopic) extends CoreParametersHelper {
+                public function __construct(private string $configuredTopic, private string $dsnTopic)
+                {
+                }
+
+                public function get($name, $default = null)
+                {
+                    return match ($name) {
+                        'mailer_dsn' => 'mautic+ses+api://ACCESS:SECRET@default?region=eu-west-1&sns_topic_arn='.rawurlencode($this->dsnTopic),
+                        'amazon_ses_sns_topic_arns' => [$this->configuredTopic],
+                        default => $default,
+                    };
+                }
+            },
+        );
+
+        $fromConfig = $this->createWebhookEvent($this->createSignedSnsNotificationPayload());
+        $subscriber->processCallbackRequest($fromConfig);
+        $this->assertSame(Response::HTTP_OK, $fromConfig->getResponse()?->getStatusCode());
+
+        $fromDsn = $this->createWebhookEvent($this->createSignedSnsNotificationPayload([
+            'TopicArn' => $dsnTopic,
+        ]));
+        $subscriber->processCallbackRequest($fromDsn);
+        $this->assertSame(Response::HTTP_OK, $fromDsn->getResponse()?->getStatusCode());
+    }
+
     private function createSubscriber(
         ?ContactFinder $contactFinder = null,
         ?HttpClientInterface $httpClient = null,
         array $topicArns = [self::TRUSTED_TOPIC_ARN],
         ?LoggerInterface $logger = null,
+        ?SesEngagementProcessor $engagementProcessor = null,
+        ?CoreParametersHelper $coreParametersHelper = null,
     ): CallbackSubscriber {
-        $coreParametersHelper = $this->createCoreParametersHelper($topicArns);
+        $coreParametersHelper ??= $this->createCoreParametersHelper($topicArns);
 
         return new CallbackSubscriber(
             $this->createTransportCallbackThatMustNotBeUsed(),
@@ -169,9 +271,43 @@ class CallbackSubscriberTest extends TestCase
             $contactFinder ?? $this->createContactFinderThatMustNotBeUsed(),
             $this->createDoNotContactModel(),
             $this->createLeadModel(),
+            $engagementProcessor ?? $this->createEngagementProcessorThatMustNotBeCalled(),
             $this->createTranslator(),
             $logger ?? new NullLogger()
         );
+    }
+
+    private function createEngagementProcessorThatMustNotBeCalled(): SesEngagementProcessor
+    {
+        return new class() implements SesEngagementProcessor {
+            public function process(array $event, string $eventType, string $snsMessageId): void
+            {
+                throw new \RuntimeException('Engagement processor must not be called.');
+            }
+        };
+    }
+
+    private function createEngagementProcessorThatFails(): SesEngagementProcessor
+    {
+        return new class() implements SesEngagementProcessor {
+            public function process(array $event, string $eventType, string $snsMessageId): void
+            {
+                throw new \RuntimeException('storage failed for hidden@example.com');
+            }
+        };
+    }
+
+    private function createRecordingEngagementProcessor(): SesEngagementProcessor
+    {
+        return new class() implements SesEngagementProcessor {
+            /** @var list<array{0: string, 1: string}> */
+            public array $calls = [];
+
+            public function process(array $event, string $eventType, string $snsMessageId): void
+            {
+                $this->calls[] = [$eventType, $snsMessageId];
+            }
+        };
     }
 
     private function createCollectingLogger(): AbstractLogger

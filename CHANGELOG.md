@@ -6,6 +6,12 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [1.0.47] - 2026-12-11
+### Added
+- Store Amazon SES `Open` and `Click` events in Mautic email statistics when `amazon_ses_engagement_enabled` is on. Likely bot events, unsubscribe links, view-in-browser links and duplicate SNS deliveries are not counted as engagement.
+- Allow SNS topic ARNs from the mailer DSN and from `amazon_ses_sns_topic_arns` together.
+- Remove Mautic's open-tracking pixel from SES sends while engagement storage is enabled, so new mail is not opened twice.
+
 ## [1.0.46] - 2026-11-15
 ### Fixed
 - Fixed SES recipient rejection handling so complete batch failures are retried while partial failures do not resend accepted recipients.

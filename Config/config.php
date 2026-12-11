@@ -11,10 +11,11 @@ declare(strict_types=1);
 return [
     'name'        => 'Amazon SES',
     'description' => 'Amazon SES Mailer Plugin for Mautic',
-    'version'     => '1.0.46',
+    'version'     => '1.0.47',
     'author'      => 'e-tailors Europe b.v.',
 
     'parameters' => [
-        'amazon_ses_sns_topic_arns' => '',
+        'amazon_ses_sns_topic_arns'      => '',
+        'amazon_ses_engagement_enabled'  => false,
     ],
 ];

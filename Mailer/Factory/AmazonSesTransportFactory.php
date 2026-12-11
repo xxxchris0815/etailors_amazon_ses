@@ -7,6 +7,7 @@ use Aws\Credentials\CredentialProvider;
 use Aws\Credentials\Credentials;
 use Aws\SesV2\SesV2Client;
 use Doctrine\ORM\EntityManagerInterface;
+use Mautic\CoreBundle\Helper\CoreParametersHelper;
 use Mautic\EmailBundle\Model\TransportCallback;
 use MauticPlugin\AmazonSesBundle\Mailer\Transport\AmazonSesTransport;
 use Psr\Log\LoggerInterface;
@@ -32,6 +33,7 @@ class AmazonSesTransportFactory extends AbstractTransportFactory
     private TranslatorInterface $translator;
     private PathsHelper $pathsHelper;
     private EntityManagerInterface $entityManager;
+    private ?CoreParametersHelper $coreParametersHelper;
 
     public function __construct(
         TransportCallback $transportCallback,
@@ -39,12 +41,14 @@ class AmazonSesTransportFactory extends AbstractTransportFactory
         TranslatorInterface $translator,
         EntityManagerInterface $entityManager,
         PathsHelper $pathsHelper,
-        ?LoggerInterface $logger = null
+        ?LoggerInterface $logger = null,
+        ?CoreParametersHelper $coreParametersHelper = null,
     ) {
         parent::__construct($eventDispatcher, null, $logger);
         $this->translator = $translator;
         $this->entityManager = $entityManager;
         $this->pathsHelper = $pathsHelper;
+        $this->coreParametersHelper = $coreParametersHelper;
     }
 
     protected function getSupportedSchemes(): array
@@ -103,7 +107,8 @@ class AmazonSesTransportFactory extends AbstractTransportFactory
             $this->pathsHelper,
             $this->dispatcher,
             $this->logger,
-            ['maxSendRate' => $effectiveRate, 'batchMultiplier' => $batchMultiplier]
+            ['maxSendRate' => $effectiveRate, 'batchMultiplier' => $batchMultiplier],
+            $this->coreParametersHelper,
         );
     }
 

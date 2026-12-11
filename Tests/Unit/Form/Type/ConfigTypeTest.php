@@ -7,6 +7,7 @@ namespace MauticPlugin\AmazonSesBundle\Tests\Unit\Form\Type;
 use MauticPlugin\AmazonSesBundle\Form\Type\ConfigType;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\EventDispatcher\EventDispatcher;
+use Mautic\CoreBundle\Form\Type\YesNoButtonGroupType;
 use Symfony\Component\Form\Extension\Core\Type\TextareaType;
 use Symfony\Component\Form\FormBuilder;
 use Symfony\Component\Form\FormBuilderInterface;
@@ -30,6 +31,12 @@ class ConfigTypeTest extends TestCase
         $this->assertSame('mautic.amazonses.config.sns_topic_arns', $options['label']);
         $this->assertFalse($options['required']);
         $this->assertSame('mautic.amazonses.config.sns_topic_arns.tooltip', $options['attr']['tooltip']);
+
+        $this->assertArrayHasKey('amazon_ses_engagement_enabled', $fields);
+        [$engagementType, $engagementOptions] = $fields['amazon_ses_engagement_enabled'];
+        $this->assertSame(YesNoButtonGroupType::class, $engagementType);
+        $this->assertSame('mautic.amazonses.config.engagement_enabled', $engagementOptions['label']);
+        $this->assertFalse($engagementOptions['required']);
     }
 
     public function testBlockPrefixMatchesPluginConfigAlias(): void

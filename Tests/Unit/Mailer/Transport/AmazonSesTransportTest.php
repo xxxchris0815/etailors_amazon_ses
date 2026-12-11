@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MauticPlugin\AmazonSesBundle\Tests\Unit\Mailer\Transport;
 
+use Mautic\CoreBundle\Helper\CoreParametersHelper;
 use Mautic\EmailBundle\Entity\Email as MauticEmail;
 use Mautic\EmailBundle\Mailer\Message\MauticMessage;
 use Mautic\LeadBundle\Entity\Lead;
@@ -46,6 +47,31 @@ class AmazonSesTransportTest extends TestCase
             ['Name' => 'X-EMAIL-ID', 'Value' => '42'],
             $payload['EmailTags']
         );
+    }
+
+    public function testRemovesMauticTrackingPixelWhenEngagementStorageIsEnabled(): void
+    {
+        $message = (new MauticMessage())
+            ->from('sender@example.com')
+            ->to('recipient@example.com')
+            ->html('<p>Hello</p><img src="https://mailings.example/email/abc123.gif" alt="">');
+
+        $this->invokePixelRemoval($message, true);
+
+        $this->assertStringNotContainsString('abc123.gif', (string) $message->getHtmlBody());
+        $this->assertStringContainsString('Hello', (string) $message->getHtmlBody());
+    }
+
+    public function testKeepsMauticTrackingPixelWhenEngagementStorageIsDisabled(): void
+    {
+        $message = (new MauticMessage())
+            ->from('sender@example.com')
+            ->to('recipient@example.com')
+            ->html('<p>Hello</p><img src="https://mailings.example/email/abc123.gif" alt="">');
+
+        $this->invokePixelRemoval($message, false);
+
+        $this->assertStringContainsString('abc123.gif', (string) $message->getHtmlBody());
     }
 
     public function testAcquireTokensThrowsTransportExceptionWhenBucketFileCannotBeOpened(): void
@@ -441,6 +467,27 @@ class AmazonSesTransportTest extends TestCase
         ));
 
         return $transport;
+    }
+
+    private function invokePixelRemoval(MauticMessage $message, bool $enabled): void
+    {
+        $transport = (new \ReflectionClass(AmazonSesTransport::class))->newInstanceWithoutConstructor();
+        $helper = new class($enabled) extends CoreParametersHelper {
+            public function __construct(private bool $enabled)
+            {
+            }
+
+            public function get($name, $default = null)
+            {
+                return 'amazon_ses_engagement_enabled' === $name ? $this->enabled : $default;
+            }
+        };
+
+        $property = new \ReflectionProperty(AmazonSesTransport::class, 'coreParametersHelper');
+        $property->setValue($transport, $helper);
+
+        $method = new \ReflectionMethod(AmazonSesTransport::class, 'removeMauticTrackingPixel');
+        $method->invoke($transport, $message);
     }
 
     private function createTransportWithLogger(LoggerInterface $logger): AmazonSesTransport
