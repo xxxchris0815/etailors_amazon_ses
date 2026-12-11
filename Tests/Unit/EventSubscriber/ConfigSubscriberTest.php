@@ -33,7 +33,10 @@ class ConfigSubscriberTest extends TestCase
         $this->assertSame(ConfigType::class, $forms['amazonsesconfig']['formType']);
         $this->assertSame('@AmazonSes/FormTheme/Config/_config_amazonsesconfig_widget.html.twig', $forms['amazonsesconfig']['formTheme']);
         $this->assertSame(
-            ['amazon_ses_sns_topic_arns' => ''],
+            [
+                'amazon_ses_sns_topic_arns'     => '',
+                'amazon_ses_engagement_enabled' => false,
+            ],
             $forms['amazonsesconfig']['parameters']
         );
     }

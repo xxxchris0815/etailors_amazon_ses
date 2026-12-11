@@ -82,9 +82,10 @@ php bin/console mautic:plugins:reload
    - Optionally set `ratelimit` to override the SES max send rate manually.
    - Optionally set `connect_timeout` to override the maximum time in seconds to connect to AWS SES. Default: `5`.
    - Optionally set `timeout` to override the maximum total time in seconds for an AWS SES HTTP request. Default: `60`.
-   - Set `sns_topic_arn` to the exact SNS topic ARN used for feedback. The callback
-     fails closed when no allowed topic is configured. For multiple topics, set
-     `amazon_ses_sns_topic_arns` as an array in Mautic's local configuration.
+   - Set `sns_topic_arn` to an SNS topic ARN used for feedback. The callback
+     fails closed when no allowed topic is configured. Further topics can be
+     added as `amazon_ses_sns_topic_arns` in Mautic's local configuration.
+     Topics from the DSN and from that setting are both accepted.
 
 4. Set the region in the `options` parameter, for example:
 
@@ -167,10 +168,35 @@ To receive feedback from Amazon SES regarding bounces and complaints, you need t
    ```
 
 4. Ensure your topic sends notifications for bounces, complaints, and delivery status.
-5. Ensure the exact topic ARN is configured as `sns_topic_arn` in the mailer DSN.
-   The plugin verifies the AWS signature and topic before processing any callback.
+5. Ensure every topic ARN that should be accepted is configured, either as
+   `sns_topic_arn` in the mailer DSN or as `amazon_ses_sns_topic_arns` in the
+   local configuration. The plugin verifies the AWS signature and topic before
+   processing any callback.
 6. For classic identity-based SNS notifications, enable **Include original headers** for bounce and complaint notifications on the verified SES identity. Mautic uses the `X-EMAIL-ID` header to attribute feedback to the email statistics. Configuration-set event publishing can use the `X-EMAIL-ID` message tag added by this plugin instead.
 7. Test your callback configuration by sending test emails and reviewing Mautic logs to verify feedback is processed correctly.
+
+---
+
+## Opens and clicks
+
+Amazon SES can publish `Open` and `Click` events to the same `/mailer/callback` endpoint. Mautic does not rewrite links (`disable_trackable_urls` can stay enabled). The plugin stores the events SES already tracked.
+
+1. Leave **Store SES opens and clicks** off until the topic is allowed and a test event succeeds.
+2. Add the open/click topic ARN to **Allowed Amazon SNS topic ARNs**. Existing DSN topics stay allowed.
+3. Subscribe that SNS topic to `https://<your-mautic-instance-url>/mailer/callback` with standard JSON delivery, not raw message delivery.
+4. Set **Store SES opens and clicks** to Yes. Put the same value in every Mautic `local.php`, including the container that sends mail. The configuration screen writes only the file of the container that served the request.
+5. Clear the cache and reload plugins. Version `1.0.47` creates `amazon_ses_engagement_events`. Version `1.0.48` adds `event_key` so one SES open or click is counted once:
+
+   ```bash
+   rm -rf var/cache/*
+   php bin/console mautic:plugins:reload
+   ```
+
+While the switch is on, the transport removes Mautic's `/email/<hash>.gif` tracking pixel from mail it hands to SES. Opens then come from SES. Mail already sent with the pixel can still count one pixel open and one SES open in `open_count`; the unique read flag stays single.
+
+Only events with `isBotEvent` of `Unlikely` are stored. `Likely` and missing values are acknowledged and skipped. Clicks on `/email/unsubscribe`, `mailto:` links, `/email/view` and the tracking pixel are not added to the click table: Mautic records those when the recipient actually opens the unsubscribe or browser view. A repeated SNS `MessageId` is stored once. The same SES open or click published again with a different SNS `MessageId` is stored with skip reason `duplicate` and does not increase `open_count` or `page_hits`. Incomplete events and events that cannot be matched to one `email_stats` row are logged without the recipient address and are not guessed. A storage failure answers `503` so SNS can retry; the deduplication row is rolled back first.
+
+To turn the feature off without deploying code, set the switch back to No in every `local.php` and clear the cache. Already stored opens and clicks remain until restored from a database backup.
 
 ---
 

@@ -21,6 +21,7 @@ use Mautic\LeadBundle\Entity\Lead;
 use Mautic\LeadBundle\Model\DoNotContact as DncModel;
 use Mautic\LeadBundle\Model\LeadModel;
 use MauticPlugin\AmazonSesBundle\Helper\MauticEmailId;
+use MauticPlugin\AmazonSesBundle\Helper\SesEngagementProcessor;
 use MauticPlugin\AmazonSesBundle\Helper\SnsWebhookAuthenticator;
 use MauticPlugin\AmazonSesBundle\Mailer\Transport\AmazonSesTransport;
 use Psr\Log\LoggerInterface;
@@ -47,6 +48,7 @@ class CallbackSubscriber implements EventSubscriberInterface
         private ContactFinder $finder,
         private DncModel $dncModel,
         private LeadModel $leadModel,
+        private SesEngagementProcessor $engagementProcessor,
         TranslatorInterface|SnsWebhookAuthenticator $translator,
         LoggerInterface|TranslatorInterface|null $logger = null,
         SnsWebhookAuthenticator|LoggerInterface|null $snsWebhookAuthenticator = null,
@@ -145,6 +147,13 @@ class CallbackSubscriber implements EventSubscriberInterface
 
         $proces_json_res = $this->processJsonPayload($payload, $type);
 
+        if (!empty($proces_json_res['retry'])) {
+            $this->logger?->error('SES engagement event could not be stored; asking SNS to retry.');
+            $event->setResponse(new Response('', Response::HTTP_SERVICE_UNAVAILABLE));
+
+            return;
+        }
+
         if (true == $proces_json_res['hasError']) {
             $eventResponse = $this->createResponse($proces_json_res['message'], false);
         } else {
@@ -158,21 +167,84 @@ class CallbackSubscriber implements EventSubscriberInterface
     /** @return list<string> */
     private function getAllowedSnsTopicArns(Dsn $dsn): array
     {
-        $configured = $dsn->getOption('sns_topic_arn')
-            ?? $this->coreParametersHelper->get('amazon_ses_sns_topic_arns', []);
+        return $this->normalizeTopicArns([
+            ...$this->topicArnList($dsn->getOption('sns_topic_arn')),
+            ...$this->topicArnList($this->coreParametersHelper->get('amazon_ses_sns_topic_arns', [])),
+        ]);
+    }
 
+    /**
+     * Accept a PHP array, a JSON array string (Mautic's CoreParametersHelper
+     * returns local.php arrays that way), or a comma/newline-separated string.
+     *
+     * @return list<string>
+     */
+    private function topicArnList(mixed $configured): array
+    {
         if (is_string($configured)) {
-            $configured = preg_split('/[\r\n,]+/', $configured, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            $configured = $this->expandTopicArnString($configured);
         }
 
-        if (!is_array($configured)) {
+        return $this->normalizeTopicArns(is_array($configured) ? $configured : []);
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    private function expandTopicArnString(string $configured): array
+    {
+        $trimmed = trim($configured);
+        if ('' === $trimmed) {
             return [];
         }
 
-        return array_values(array_filter(array_map(
-            static fn (mixed $topicArn): string => trim((string) $topicArn),
-            $configured,
-        )));
+        if (str_starts_with($trimmed, '[')) {
+            try {
+                $decoded = json_decode($trimmed, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                $decoded = null;
+            }
+
+            if (is_array($decoded)) {
+                return $decoded;
+            }
+        }
+
+        $parts = preg_split('/[\r\n,]+/', $trimmed, -1, PREG_SPLIT_NO_EMPTY);
+
+        return is_array($parts) ? $parts : [];
+    }
+
+    /**
+     * @param list<mixed> $configured
+     *
+     * @return list<string>
+     */
+    private function normalizeTopicArns(array $configured): array
+    {
+        $topics = [];
+        foreach ($configured as $topicArn) {
+            if (is_array($topicArn)) {
+                foreach ($this->normalizeTopicArns($topicArn) as $nested) {
+                    if (!in_array($nested, $topics, true)) {
+                        $topics[] = $nested;
+                    }
+                }
+
+                continue;
+            }
+
+            if (!is_scalar($topicArn) && !$topicArn instanceof \Stringable) {
+                continue;
+            }
+
+            $topicArn = trim((string) $topicArn, " \t\n\r\0\x0B\"'[]");
+            if ('' !== $topicArn && !in_array($topicArn, $topics, true)) {
+                $topics[] = $topicArn;
+            }
+        }
+
+        return $topics;
     }
 
     private function getUrlHost(mixed $url): ?string
@@ -220,6 +292,7 @@ class CallbackSubscriber implements EventSubscriberInterface
 
         $typeFound = false;
         $hasError  = false;
+        $retry     = false;
         $message   = 'PROCESSED';
         switch ($type) {
             case 'SubscriptionConfirmation':
@@ -265,9 +338,19 @@ class CallbackSubscriber implements EventSubscriberInterface
                 $typeFound = true;
 
                 try {
-                    $message = json_decode($payload['Message'], true, 512, JSON_THROW_ON_ERROR);
-                    $innerType = $message['notificationType'] ?? $message['eventType'] ?? 'unknown';
-                    $this->processJsonPayload($message, $innerType);
+                    $decoded = json_decode($payload['Message'], true, 512, JSON_THROW_ON_ERROR);
+                    if (!is_array($decoded)) {
+                        throw new \UnexpectedValueException('Notification message is not an object.');
+                    }
+                    $innerType = $decoded['notificationType'] ?? $decoded['eventType'] ?? 'unknown';
+                    if (in_array($innerType, ['Open', 'Click'], true)) {
+                        if (!$this->storeEngagement($decoded, (string) $innerType, (string) ($payload['MessageId'] ?? ''))) {
+                            $retry = true;
+                        }
+                        break;
+                    }
+                    $message = $decoded;
+                    $this->processJsonPayload($decoded, $innerType);
                 } catch (\Exception $e) {
                     $this->logger->error('AmazonCallback: Invalid Notification JSON Payload');
                     $hasError = true;
@@ -327,7 +410,36 @@ class CallbackSubscriber implements EventSubscriberInterface
         return [
             'hasError' => $hasError,
             'message'  => $message,
+            'retry'    => $retry,
         ];
+    }
+
+    /**
+     * @param array<string, mixed> $message
+     */
+    private function storeEngagement(array $message, string $eventType, string $snsMessageId): bool
+    {
+        try {
+            $this->engagementProcessor->process($message, $eventType, $snsMessageId);
+
+            return true;
+        } catch (\Throwable $exception) {
+            $this->logger?->error('SES engagement event was not stored.', [
+                'event_type'     => $eventType,
+                'ses_message_id' => is_string($message['mail']['messageId'] ?? null) ? $message['mail']['messageId'] : null,
+                'exception'      => $exception::class,
+                'error'          => $this->redact($exception->getMessage()),
+            ]);
+
+            return false;
+        }
+    }
+
+    private function redact(string $message): string
+    {
+        $redacted = preg_replace('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[redacted]', $message);
+
+        return substr((string) $redacted, 0, 300);
     }
 
     private function addFailureByAddressCustom(array $payload): void

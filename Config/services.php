@@ -11,6 +11,8 @@ declare(strict_types=1);
 use Mautic\CoreBundle\DependencyInjection\MauticCoreExtension;
 use Mautic\EmailBundle\Helper\FromEmailHelper;
 use MauticPlugin\AmazonSesBundle\EventSubscriber\CallbackSubscriber;
+use MauticPlugin\AmazonSesBundle\Helper\SesEngagementProcessor;
+use MauticPlugin\AmazonSesBundle\Helper\SesEngagementRecorder;
 use MauticPlugin\AmazonSesBundle\Helper\SnsWebhookAuthenticator;
 use MauticPlugin\AmazonSesBundle\Helper\TokenSafeFromEmailHelper;
 use MauticPlugin\AmazonSesBundle\Mailer\Factory\AmazonSesTransportFactory;
@@ -38,6 +40,8 @@ return static function (ContainerConfigurator $configurator) {
     $services->set(FromEmailHelper::class, TokenSafeFromEmailHelper::class)
         ->public();
 
+    $services->alias(SesEngagementProcessor::class, SesEngagementRecorder::class);
+
     $services->get(CallbackSubscriber::class)
         ->arg('$translator', service('translator'))
         ->arg('$logger', service('logger'))
@@ -50,5 +54,6 @@ return static function (ContainerConfigurator $configurator) {
         ->arg('$entityManager', service('doctrine.orm.entity_manager'))
         ->arg('$pathsHelper', service('mautic.helper.paths'))
         ->arg('$logger', service('logger'))
+        ->arg('$coreParametersHelper', service('mautic.helper.core_parameters'))
         ->tag('mailer.transport_factory');
 };

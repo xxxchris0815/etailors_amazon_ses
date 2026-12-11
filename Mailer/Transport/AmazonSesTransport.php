@@ -33,7 +33,9 @@ use Symfony\Component\Mime\Header\MailboxListHeader;
 use Mautic\EmailBundle\Entity\Email as MauticEmailEntity;
 use Mautic\LeadBundle\Entity\Lead;
 use Doctrine\ORM\EntityManagerInterface;
+use Mautic\CoreBundle\Helper\CoreParametersHelper;
 use Mautic\CoreBundle\Helper\PathsHelper;
+use MauticPlugin\AmazonSesBundle\Helper\TrackingPixelStripper;
 use Symfony\Component\Mailer\Envelope;
 
 class AmazonSesTransport extends AbstractTransport implements TokenTransportInterface
@@ -99,6 +101,7 @@ class AmazonSesTransport extends AbstractTransport implements TokenTransportInte
     private SesV2Client $client;
     private EventDispatcherInterface $dispatcher;
     private LoggerInterface $logger;
+    private ?CoreParametersHelper $coreParametersHelper;
 
     private array $settings;
 
@@ -109,6 +112,7 @@ class AmazonSesTransport extends AbstractTransport implements TokenTransportInte
         ?EventDispatcherInterface $dispatcher = null,
         ?LoggerInterface $logger = null,
         $settings = [],
+        ?CoreParametersHelper $coreParametersHelper = null,
     ) {
         parent::__construct($dispatcher, $logger);
         $this->logger     = $logger;
@@ -117,6 +121,7 @@ class AmazonSesTransport extends AbstractTransport implements TokenTransportInte
         $this->entityManager = $entityManager;
         $this->pathsHelper = $pathsHelper;
         $this->settings   = $settings;
+        $this->coreParametersHelper = $coreParametersHelper;
 
         /*
          * Since symfony/mailer is transactional by default, we need to set the max send rate to 1
@@ -301,6 +306,7 @@ class AmazonSesTransport extends AbstractTransport implements TokenTransportInte
             $this->dropUnsafeDisplayNames($sentMessage);
 
             $this->addSesHeaders($payload, $sentMessage, []);
+            $this->removeMauticTrackingPixel($sentMessage);
             $payload['Content'] = [
                 'Raw' => [
                     'Data' => $sentMessage->toString(),
@@ -336,6 +342,7 @@ class AmazonSesTransport extends AbstractTransport implements TokenTransportInte
                 $this->updateEmailFields($sentMessage, $mailData);
                 $this->dropUnsafeDisplayNames($sentMessage);
                 $this->addSesHeaders($payload, $sentMessage, $mailData);
+                $this->removeMauticTrackingPixel($sentMessage);
                 $payload['Destination'] = [
                     'ToAddresses'  => $this->stringifyAddresses($sentMessage->getTo()),
                     'CcAddresses'  => $this->stringifyAddresses($sentMessage->getCc()),
@@ -350,6 +357,39 @@ class AmazonSesTransport extends AbstractTransport implements TokenTransportInte
                 $payload = [];
             }
         }
+    }
+
+    /**
+     * Drops Mautic's open pixel when SES engagement storage is enabled.
+     *
+     * SES then remains the only source of open events for mail sent after the switch.
+     */
+    private function removeMauticTrackingPixel(MauticMessage $message): void
+    {
+        if (!$this->engagementTrackingEnabled()) {
+            return;
+        }
+
+        $html = $message->getHtmlBody();
+        if (!is_string($html) || '' === $html) {
+            return;
+        }
+
+        $stripped = TrackingPixelStripper::strip($html);
+        if ($stripped !== $html) {
+            $message->html($stripped);
+        }
+    }
+
+    private function engagementTrackingEnabled(): bool
+    {
+        if (!isset($this->coreParametersHelper)) {
+            return false;
+        }
+
+        $value = $this->coreParametersHelper->get('amazon_ses_engagement_enabled', false);
+
+        return true === $value || 1 === $value || '1' === $value || 'true' === $value;
     }
 
     /**

@@ -10,6 +10,7 @@ declare(strict_types=1);
 
 namespace MauticPlugin\AmazonSesBundle\Form\Type;
 
+use Mautic\CoreBundle\Form\Type\YesNoButtonGroupType;
 use Symfony\Component\Form\AbstractType;
 use Symfony\Component\Form\Extension\Core\Type\TextareaType;
 use Symfony\Component\Form\FormBuilderInterface;
@@ -31,6 +32,19 @@ class ConfigType extends AbstractType
                     'class'       => 'form-control',
                     'tooltip'     => 'mautic.amazonses.config.sns_topic_arns.tooltip',
                     'placeholder' => 'arn:aws:sns:eu-west-1:123456789012:mautic-ses',
+                ],
+                'required'   => false,
+            ]
+        );
+
+        $builder->add(
+            'amazon_ses_engagement_enabled',
+            YesNoButtonGroupType::class,
+            [
+                'label'      => 'mautic.amazonses.config.engagement_enabled',
+                'label_attr' => ['class' => 'control-label'],
+                'attr'       => [
+                    'tooltip' => 'mautic.amazonses.config.engagement_enabled.tooltip',
                 ],
                 'required'   => false,
             ]
